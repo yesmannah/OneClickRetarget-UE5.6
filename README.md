@@ -2,6 +2,8 @@
 
 An editor plugin that retargets animations between two characters without any manual setup. Pick a source mesh and a target mesh: the plugin builds both IK Rigs and the IK Retargeter for you, exports the animations onto the target, and measures how closely the result follows the source.
 
+![The One Click Retarget window: the source character on the left plays an animation and the target on the right follows it live](Docs/preview.gif)
+
 ## Installation
 
 1. Create a `Plugins` folder in your project folder if there is none, and put the plugin inside it. You should end up with `MyProject/Plugins/OneClickRetarget/OneClickRetarget.uplugin`. There are two ways to get it:
