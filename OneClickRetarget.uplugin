@@ -1,0 +1,27 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "One Click Retarget",
+	"Description": "Pick a source and a target skeletal mesh and retarget animations in one click. Builds the IK Rigs and the IK Retargeter automatically, aligns the retarget pose, batch-exports the animations and measures the remaining pose error.",
+	"Category": "Animation",
+	"CreatedBy": "",
+	"EngineVersion": "5.6.0",
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "OneClickRetarget",
+			"Type": "Editor",
+			"LoadingPhase": "Default",
+			"PlatformAllowList": [ "Win64", "Mac", "Linux" ]
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "IKRig",
+			"Enabled": true
+		}
+	]
+}

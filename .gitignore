@@ -1,0 +1,17 @@
+# Unreal build output that is recreated on every build
+Intermediate/
+Saved/
+DerivedDataCache/
+
+# The built module is kept in the repository so the plugin runs on UE 5.6 (Win64) without a compiler.
+# Debug symbols are large and contain local build paths.
+*.pdb
+Binaries/**/*.exp
+Binaries/**/*.lib
+
+# Editors
+.vs/
+.idea/
+*.sln
+*.suo
+*.user
