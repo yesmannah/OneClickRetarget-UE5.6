@@ -4,8 +4,13 @@
 
 ## 설치
 
-1. `OneClickRetarget` 폴더를 통째로 프로젝트의 `Plugins` 폴더에 복사합니다. (`내프로젝트/Plugins/OneClickRetarget/OneClickRetarget.uplugin`)
-2. 프로젝트를 엽니다. 배포 폴더에는 UE 5.6 (Windows 64비트)용으로 빌드된 바이너리가 들어 있어 그 환경에서는 빌드 없이 바로 열립니다. 다른 엔진 버전이나 플랫폼에서는 모듈을 빌드하겠냐고 물으며, **예**를 누르면 됩니다. (이때는 C++ 빌드 도구, 즉 Visual Studio 2022가 필요합니다.)
+1. 프로젝트 폴더에 `Plugins` 폴더가 없으면 만들고, 그 안에 플러그인을 넣습니다. 결과가 `내프로젝트/Plugins/OneClickRetarget/OneClickRetarget.uplugin`이면 됩니다. 받는 방법은 둘 중 하나입니다.
+   - **ZIP으로 받기**: 이 저장소 페이지에서 **Code → Download ZIP**을 눌러 받은 뒤 `Plugins` 안에 풉니다. 풀린 폴더 이름이 `OneClickRetarget-main`이면 `OneClickRetarget`으로 바꿉니다.
+   - **git으로 받기**: `Plugins` 폴더에서 아래를 실행합니다.
+     ```
+     git clone https://github.com/yesmannah/OneClickRetarget.git
+     ```
+2. 프로젝트를 엽니다. 저장소에는 UE 5.6 (Windows 64비트)용으로 빌드된 바이너리가 들어 있어 그 환경에서는 빌드 없이 바로 열립니다. 다른 엔진 버전이나 플랫폼에서는 모듈을 빌드하겠냐고 물으며, **예**를 누르면 됩니다. (이때는 C++ 빌드 도구, 즉 Visual Studio 2022가 필요합니다.)
 3. 엔진 기본 플러그인인 **IK Rig**는 자동으로 켜집니다.
 
 ## 사용법
@@ -128,3 +133,8 @@ print(unreal.OneClickRetargetLibrary.report_to_string(report, options.tolerance_
    본 개수가 같은 체인은 이어서 본 단위로 정밀 정렬하고 회전 복사 방식을 One to One으로 바꿉니다.
 5. 엔진의 배치 리타겟으로 애니메이션을 복제, 변환합니다.
 6. 소스와 결과 애니메이션을 같은 시간에 샘플링해 본 방향 차이를 측정합니다.
+
+## 라이선스
+
+MIT 라이선스입니다. 자유롭게 쓰고 고치고 배포할 수 있으며, 자세한 내용은 [LICENSE](LICENSE)를 보세요.
+
