@@ -7,11 +7,11 @@ An editor plugin that retargets animations between two characters without any ma
 ## Installation
 
 1. Create a `Plugins` folder in your project folder if there is none, and put the plugin inside it. You should end up with `MyProject/Plugins/OneClickRetarget/OneClickRetarget.uplugin`. There are three ways to get it:
-   - **Download the release** (easiest): get `OneClickRetarget.zip` from the [Releases](https://github.com/yesmannah/OneClickRetarget/releases) page and extract it into `Plugins`.
+   - **Download the release** (easiest): get `OneClickRetarget.zip` from the [Releases](https://github.com/yesmannah/OneClickRetarget-UE5.6/releases) page and extract it into `Plugins`.
    - **Download as ZIP**: on this repository page click **Code → Download ZIP** and extract it into `Plugins`. If the extracted folder is called `OneClickRetarget-main`, rename it to `OneClickRetarget`.
    - **Clone with git**: run this inside the `Plugins` folder.
      ```
-     git clone https://github.com/yesmannah/OneClickRetarget.git
+     git clone https://github.com/yesmannah/OneClickRetarget-UE5.6.git OneClickRetarget
      ```
 2. Open the project. The repository contains a binary built for UE 5.6 (Windows 64-bit), so on that setup the project opens without building anything. On another engine version or platform the editor asks whether to build the module; answer **Yes**. (That needs the C++ build tools, i.e. Visual Studio 2022.)
 3. The engine's own **IK Rig** plugin is enabled automatically.
