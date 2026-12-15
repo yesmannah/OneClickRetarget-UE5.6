@@ -7,11 +7,11 @@ An editor plugin that retargets animations between two characters without any ma
 ## Installation
 
 1. Create a `Plugins` folder in your project folder if there is none, and put the plugin inside it. You should end up with `MyProject/Plugins/OneClickRetarget/OneClickRetarget.uplugin`. There are three ways to get it:
-   - **Download the release** (easiest): get `OneClickRetarget.zip` from the [Releases](https://github.com/yesmannah/OneClickRetarget/releases) page and extract it into `Plugins`.
+   - **Download the release** (easiest): get `OneClickRetarget.zip` from the [Releases](https://github.com/yesmannah/OneClickRetarget-UE5.6/releases) page and extract it into `Plugins`.
    - **Download as ZIP**: on this repository page click **Code → Download ZIP** and extract it into `Plugins`. If the extracted folder is called `OneClickRetarget-main`, rename it to `OneClickRetarget`.
    - **Clone with git**: run this inside the `Plugins` folder.
      ```
-     git clone https://github.com/yesmannah/OneClickRetarget.git
+     git clone https://github.com/yesmannah/OneClickRetarget-UE5.6.git OneClickRetarget
      ```
 2. Open the project. The repository contains a binary built for UE 5.6 (Windows 64-bit), so on that setup the project opens without building anything. On another engine version or platform the editor asks whether to build the module; answer **Yes**. (That needs the C++ build tools, i.e. Visual Studio 2022.)
 3. The engine's own **IK Rig** plugin is enabled automatically.
@@ -102,6 +102,24 @@ VERDICT: measured chains are within the tolerance, but some target chains are un
 | Manny → T2M, all options on (12 animations) | 5 (both arms, both legs, neck) + 4 end-bone checks | 0.115 deg |
 
 The T2M skeleton has a different number of spine bones than the mannequin (3 vs. 5), so its spine is measured as `(ends)`. The bones at both ends rotate exactly like the source, but the ones in between have no partner.
+
+## Tested with free characters from other sources
+
+Besides the mannequins, the plugin was run on characters that anyone can download for free: three.js examples (Xbot, Soldier, Michelle, a Ready Player Me avatar, two Mixamo FBX files), Khronos glTF samples (CesiumMan, RiggedFigure), the pixiv VRM 1.0 sample and Babylon.js HVGirl. Every one of them was retargeted from Manny, to Quinn, and between each other (18 + 72 pairs).
+
+| Pairs | Largest bone direction error | Body facing |
+| --- | --- | --- |
+| Manny → 10 characters, 8 characters → Quinn | 0.75 deg | same as the source |
+| 70 of the 72 pairs between the downloaded characters | 0.24 deg | same as the source |
+| Soldier → Xbot, Soldier → Michelle | 2.9 and 3.5 deg (left thumb, a chain with different bone counts) | same as the source |
+
+What these characters needed, and what the plugin now does by itself:
+
+- **Bones with a scale in the reference pose** (usual after a glTF import of Mixamo characters: the root carries a scale of 0.01). The engine's retargeter collapses such a target. The plugin retargets onto a temporary copy of the mesh with the scale folded into the bone offsets and then writes the result back for the real skeleton. The log says so with `has bones with a scale in its reference pose`.
+- **A target that faces backwards or lies along another axis** in its reference pose. Its pelvis is turned in the starting pose so it stands like the source. Without that, every bone direction can match while the body is turned around with the arms crossed over. The report has a line `Body stands and faces like the source: yes/NO`, and `body_facing_error_degrees` in Python.
+- **Targets without clavicles, and VRM arms** with helper bones next to the hand, are detected.
+
+Not supported: characters that are not shaped like a biped or that the editor imports as several separate meshes (tested: the Khronos BrainStem robot and Fox, three.js RobotExpressive).
 
 ## The limits of "exactly the same"
 
