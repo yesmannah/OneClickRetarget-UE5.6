@@ -103,24 +103,6 @@ VERDICT: measured chains are within the tolerance, but some target chains are un
 
 The T2M skeleton has a different number of spine bones than the mannequin (3 vs. 5), so its spine is measured as `(ends)`. The bones at both ends rotate exactly like the source, but the ones in between have no partner.
 
-## Tested with free characters from other sources
-
-Besides the mannequins, the plugin was run on characters that anyone can download for free: three.js examples (Xbot, Soldier, Michelle, a Ready Player Me avatar, two Mixamo FBX files), Khronos glTF samples (CesiumMan, RiggedFigure), the pixiv VRM 1.0 sample and Babylon.js HVGirl. Every one of them was retargeted from Manny, to Quinn, and between each other (18 + 72 pairs).
-
-| Pairs | Largest bone direction error | Body facing |
-| --- | --- | --- |
-| Manny → 10 characters, 8 characters → Quinn | 0.75 deg | same as the source |
-| 70 of the 72 pairs between the downloaded characters | 0.24 deg | same as the source |
-| Soldier → Xbot, Soldier → Michelle | 2.9 and 3.5 deg (left thumb, a chain with different bone counts) | same as the source |
-
-What these characters needed, and what the plugin now does by itself:
-
-- **Bones with a scale in the reference pose** (usual after a glTF import of Mixamo characters: the root carries a scale of 0.01). The engine's retargeter collapses such a target. The plugin retargets onto a temporary copy of the mesh with the scale folded into the bone offsets and then writes the result back for the real skeleton. The log says so with `has bones with a scale in its reference pose`.
-- **A target that faces backwards or lies along another axis** in its reference pose. Its pelvis is turned in the starting pose so it stands like the source. Without that, every bone direction can match while the body is turned around with the arms crossed over. The report has a line `Body stands and faces like the source: yes/NO`, and `body_facing_error_degrees` in Python.
-- **Targets without clavicles, and VRM arms** with helper bones next to the hand, are detected.
-
-Not supported: characters that are not shaped like a biped or that the editor imports as several separate meshes (tested: the Khronos BrainStem robot and Fox, three.js RobotExpressive).
-
 ## The limits of "exactly the same"
 
 - **Chains with the same number of bones** (most arms, legs and fingers) match the source bone directions within 0.1 degrees. The measurements above are the basis for that.
