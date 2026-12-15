@@ -563,7 +563,8 @@ void SOneClickRetargetWindow::RefreshFromSettings()
 
 	// both characters stand in their reference pose until an animation is clicked
 	CurrentAnimationName.Reset();
-	Viewport->SetMeshes(Settings->SourceMesh, Settings->TargetMesh);
+	// the preview retargeter is built for the stand-in of a target with scaled bones, so that is what has to be shown
+	Viewport->SetMeshes(Settings->SourceMesh, UOneClickRetargetLibrary::GetUnscaledMesh(Settings->TargetMesh));
 	Viewport->SetSourceAnimation(nullptr);
 	Viewport->SetUserTransforms(Settings->SourceTransform, Settings->TargetTransform);
 	Viewport->SetStayInPlace(Settings->bStayInPlace);
