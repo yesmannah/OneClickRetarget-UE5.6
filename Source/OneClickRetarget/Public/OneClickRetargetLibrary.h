@@ -35,6 +35,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "One Click Retarget")
 	static FOneClickRetargetManualBones SuggestManualBones(USkeletalMesh* Mesh);
 
+	/**
+	 * The engine's retargeter cannot write onto a skeleton whose bones carry a scale in their reference pose, which is
+	 * what many glTF imports produce. For such a mesh this returns a temporary copy that has the scale folded into the
+	 * bone offsets: it looks and deforms the same and shares the skeleton asset. Any other mesh is returned as it is.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "One Click Retarget")
+	static USkeletalMesh* GetUnscaledMesh(USkeletalMesh* Mesh);
+
 	/** Finds every animation sequence in the project that uses the skeleton of the given mesh. */
 	UFUNCTION(BlueprintCallable, Category = "One Click Retarget")
 	static TArray<FAssetData> FindAnimationsForMesh(const USkeletalMesh* Mesh);

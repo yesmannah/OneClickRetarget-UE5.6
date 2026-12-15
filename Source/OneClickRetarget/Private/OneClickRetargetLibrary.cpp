@@ -4,6 +4,7 @@
 
 #include "AnimPose.h"
 #include "AnimationRuntime.h"
+#include "AssetCompilingManager.h"
 #include "Animation/AnimData/IAnimationDataController.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "Animation/AnimSequence.h"
@@ -13,10 +14,12 @@
 #include "Engine/SkeletalMesh.h"
 #include "FileHelpers.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Misc/CoreMisc.h"
 #include "Misc/PackageName.h"
 #include "Misc/ScopedSlowTask.h"
 #include "ObjectTools.h"
 #include "ReferenceSkeleton.h"
+#include "SkeletalMeshTypes.h"
 #include "UObject/GCObjectScopeGuard.h"
 #include "UObject/Package.h"
 
@@ -31,6 +34,7 @@
 #include "Retargeter/RetargetOps/RunIKRigOp.h"
 #include "RetargetEditor/IKRetargetBatchOperation.h"
 #include "RetargetEditor/IKRetargeterController.h"
+#include "RetargetEditor/IKRetargeterPoseGenerator.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogOneClickRetarget, Log, All);
 
@@ -363,7 +367,110 @@ namespace OneClickRetarget
 			return false;
 		}
 		OutDirection = Globals[ToIndex].GetLocation() - Globals[FromIndex].GetLocation();
-		return OutDirection.Normalize(UE_KINDA_SMALL_NUMBER);
+		// a skeleton that carries a scale can be tiny in its own units: any length that is not zero has a direction
+		return OutDirection.Normalize(1e-16);
+	}
+
+	/**
+	 * Which way a body stands and faces: X runs from the right hip to the left hip, Z from the pelvis up to the chest.
+	 * @param GetLocation gives the position of a bone, false when it does not have one
+	 */
+	static bool GetBodyFrame(
+		const UIKRigDefinition* IKRig,
+		const USkeletalMesh* Mesh,
+		const TFunctionRef<bool(FName, FVector&)> GetLocation,
+		FQuat& OutFrame)
+	{
+		TArray<FName> LeftLeg;
+		TArray<FName> RightLeg;
+		TArray<FName> Spine;
+		if (!GetChainBones(IKRig, Mesh, TEXT("LeftLeg"), LeftLeg) ||
+			!GetChainBones(IKRig, Mesh, TEXT("RightLeg"), RightLeg) ||
+			!GetChainBones(IKRig, Mesh, TEXT("Spine"), Spine))
+		{
+			return false;
+		}
+
+		FVector Pelvis;
+		FVector Left;
+		FVector Right;
+		FVector Chest;
+		if (!GetLocation(IKRig->GetPelvis(), Pelvis) || !GetLocation(LeftLeg[0], Left) || !GetLocation(RightLeg[0], Right) || !GetLocation(Spine.Last(), Chest))
+		{
+			return false;
+		}
+
+		FVector Side = Left - Right;
+		FVector Up = Chest - Pelvis;
+		if (!Side.Normalize(1e-16) || !Up.Normalize(1e-16) || FMath::Abs(FVector::DotProduct(Side, Up)) > 0.95)
+		{
+			return false;
+		}
+		OutFrame = FRotationMatrix::MakeFromXZ(Side, Up).ToQuat();
+		return true;
+	}
+
+	/**
+	 * The engine's retargeter copies how far every bone turns in the space both characters share. That only gives the
+	 * same motion when both stand and face the same way in their starting pose. A target that was modelled facing
+	 * backwards, or that was imported lying on its back, would have its arms and legs follow the source while its body
+	 * stays turned. Such a target has its pelvis turned in its starting pose, so it stands like the source.
+	 * @return how far the target was turned in degrees, 0 when it already stood like the source
+	 */
+	static double AlignBodyFrames(
+		const UIKRetargeterController* Controller,
+		const USkeletalMesh* SourceMesh,
+		const USkeletalMesh* TargetMesh,
+		const UIKRigDefinition* SourceIKRig,
+		const UIKRigDefinition* TargetIKRig)
+	{
+		// characters that stand the same way are a few degrees apart; a quarter turn or more is a different way to stand
+		constexpr double MinTurnDegrees = 20.0;
+
+		TArray<FTransform> SourceGlobals;
+		TArray<FTransform> TargetGlobals;
+		ComputeRetargetPoseGlobals(SourceMesh, Controller->GetCurrentRetargetPose(ERetargetSourceOrTarget::Source), SourceGlobals);
+		ComputeRetargetPoseGlobals(TargetMesh, Controller->GetCurrentRetargetPose(ERetargetSourceOrTarget::Target), TargetGlobals);
+
+		const auto LocationIn = [](const USkeletalMesh* Mesh, const TArray<FTransform>& Globals)
+		{
+			return [Mesh, &Globals](const FName BoneName, FVector& OutLocation)
+			{
+				const int32 BoneIndex = Mesh->GetRefSkeleton().FindBoneIndex(BoneName);
+				if (BoneIndex == INDEX_NONE)
+				{
+					return false;
+				}
+				OutLocation = Globals[BoneIndex].GetLocation();
+				return true;
+			};
+		};
+
+		FQuat SourceFrame;
+		FQuat TargetFrame;
+		if (!GetBodyFrame(SourceIKRig, SourceMesh, LocationIn(SourceMesh, SourceGlobals), SourceFrame) ||
+			!GetBodyFrame(TargetIKRig, TargetMesh, LocationIn(TargetMesh, TargetGlobals), TargetFrame))
+		{
+			return 0.0;
+		}
+
+		const double Degrees = FMath::RadiansToDegrees(SourceFrame.AngularDistance(TargetFrame));
+		const FReferenceSkeleton& TargetRefSkeleton = TargetMesh->GetRefSkeleton();
+		const FName PelvisName = TargetIKRig->GetPelvis();
+		const int32 PelvisIndex = TargetRefSkeleton.FindBoneIndex(PelvisName);
+		if (Degrees < MinTurnDegrees || PelvisIndex == INDEX_NONE)
+		{
+			return 0.0;
+		}
+
+		const FQuat Turn = SourceFrame * TargetFrame.Inverse();
+		const int32 ParentIndex = TargetRefSkeleton.GetParentIndex(PelvisIndex);
+		const FQuat ParentGlobalRotation = ParentIndex == INDEX_NONE ? FQuat::Identity : TargetGlobals[ParentIndex].GetRotation();
+		const FQuat NewGlobalRotation = Turn * TargetGlobals[PelvisIndex].GetRotation();
+		const FQuat NewLocalRotation = ParentGlobalRotation.Inverse() * NewGlobalRotation;
+		const FQuat NewDelta = (TargetRefSkeleton.GetRefBonePose()[PelvisIndex].GetRotation().Inverse() * NewLocalRotation).GetNormalized();
+		Controller->SetRotationOffsetForRetargetPoseBone(PelvisName, NewDelta, ERetargetSourceOrTarget::Target);
+		return Degrees;
 	}
 
 	/**
@@ -575,7 +682,10 @@ namespace OneClickRetarget
 		TArray<FTransform> SourceGlobals;
 		ComputeRetargetPoseGlobals(SourceMesh, Controller->GetCurrentRetargetPose(ERetargetSourceOrTarget::Source), SourceGlobals);
 
-		constexpr double MaxCorrectionDegrees = 60.0;
+		// The chains were matched by name and have the same bone count, so the bones do correspond. A character modelled
+		// with its arms hanging down next to one in a T-pose is 60 to 110 degrees apart; only a bone that points the
+		// opposite way is left alone, there the turn would be arbitrary.
+		constexpr double MaxCorrectionDegrees = 150.0;
 		const TArray<FTransform>& TargetRefLocals = TargetRefSkeleton.GetRefBonePose();
 		TArray<FTransform> TargetGlobals;
 
@@ -663,7 +773,7 @@ namespace OneClickRetarget
 		const FVector FromLocation = UAnimPoseExtensions::GetBonePose(Pose, From, EAnimPoseSpaces::World).GetLocation();
 		const FVector ToLocation = UAnimPoseExtensions::GetBonePose(Pose, To, EAnimPoseSpaces::World).GetLocation();
 		OutDirection = ToLocation - FromLocation;
-		return OutDirection.Normalize(UE_KINDA_SMALL_NUMBER);
+		return OutDirection.Normalize(1e-16);
 	}
 
 	/**
@@ -732,8 +842,10 @@ namespace OneClickRetarget
 		FAnimPoseEvaluationOptions TargetOptions = SourceOptions;
 		TargetOptions.OptionalSkeletalMesh = const_cast<USkeletalMesh*>(TargetMesh);
 
-		// anything larger is not a leftover of moved or scaled bones, the two bones just do not correspond
-		constexpr double MaxCorrectionDegrees = 30.0;
+		// The engine retargets a chain relative to the bone it hangs off. A target without collar bones therefore misses
+		// whatever the source's collar bone turned, which easily is 30 degrees and more on a raised arm.
+		// Only a bone that points the opposite way is left alone, there the turn would be arbitrary.
+		constexpr double MaxCorrectionDegrees = 150.0;
 
 		double LargestCorrection = 0.0;
 		int32 NumAdjustedAnimations = 0;
@@ -866,7 +978,7 @@ namespace OneClickRetarget
 						const FQuat GlobalRotation = GetGlobalRotation(BoneIndex);
 						const FVector ChildOffset = UAnimPoseExtensions::GetBonePose(TargetPose, ChildName, EAnimPoseSpaces::Local).GetTranslation();
 						FVector TargetDirection = GlobalRotation.RotateVector(ChildOffset);
-						if (!TargetDirection.Normalize(UE_KINDA_SMALL_NUMBER))
+						if (!TargetDirection.Normalize(1e-16))
 						{
 							continue;
 						}
@@ -929,6 +1041,107 @@ namespace OneClickRetarget
 			{
 				Note(Report, TEXT("Copying rotations alone would have left that much error. The usual cause is a source animation that also moves or scales its bones."));
 			}
+		}
+	}
+
+	/**
+	 * Hips and chest sit a little differently on every skeleton, so two bodies that stand the same way still measure
+	 * some degrees apart. A body that is turned around or lies down is far beyond this.
+	 */
+	constexpr float MaxBodyFacingErrorDegrees = 45.f;
+
+	/** Scale of every bone in component space, from the scales stored in the reference pose. */
+	static void ComputeRefGlobalScales(const FReferenceSkeleton& RefSkeleton, TArray<FVector>& OutGlobalScales)
+	{
+		const TArray<FTransform>& RefLocals = RefSkeleton.GetRefBonePose();
+		OutGlobalScales.SetNum(RefSkeleton.GetNum());
+		for (int32 BoneIndex = 0; BoneIndex < RefSkeleton.GetNum(); ++BoneIndex)
+		{
+			const int32 ParentIndex = RefSkeleton.GetParentIndex(BoneIndex);
+			OutGlobalScales[BoneIndex] = RefLocals[BoneIndex].GetScale3D() * (ParentIndex == INDEX_NONE ? FVector::OneVector : OutGlobalScales[ParentIndex]);
+		}
+	}
+
+	static bool HasScaledBones(const FReferenceSkeleton& RefSkeleton)
+	{
+		for (const FTransform& Local : RefSkeleton.GetRefBonePose())
+		{
+			if (!Local.GetScale3D().Equals(FVector::OneVector, 1e-3))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The stand-in meshes made by GetUnscaledMesh, with the reference pose of the real mesh they were made from. */
+	struct FUnscaledMeshEntry
+	{
+		TWeakObjectPtr<USkeletalMesh> Unscaled;
+		TArray<FTransform> RealRefPose;
+	};
+	static TMap<TWeakObjectPtr<USkeletalMesh>, FUnscaledMeshEntry> GUnscaledMeshes;
+
+	/**
+	 * The animations were made on the stand-in mesh, whose bones have no scale. On the real skeleton every bone still
+	 * has its scale, and the offset of a bone is measured in the units of its scaled parent. Rotations are the same
+	 * on both, so only the offsets and the scales of the keys are rewritten.
+	 */
+	static void RestoreBoneScales(const USkeletalMesh* RealMesh, const TArray<TPair<UAnimSequence*, UAnimSequence*>>& Pairs)
+	{
+		const FReferenceSkeleton& RefSkeleton = RealMesh->GetRefSkeleton();
+		const TArray<FTransform>& RefLocals = RefSkeleton.GetRefBonePose();
+		TArray<FVector> GlobalScales;
+		ComputeRefGlobalScales(RefSkeleton, GlobalScales);
+
+		for (const TPair<UAnimSequence*, UAnimSequence*>& Pair : Pairs)
+		{
+			UAnimSequence* Sequence = Pair.Value;
+			const IAnimationDataModel* Model = Sequence->GetDataModel();
+			if (!Model)
+			{
+				continue;
+			}
+
+			constexpr bool bShouldTransact = false;
+			IAnimationDataController& DataController = Sequence->GetController();
+			DataController.OpenBracket(LOCTEXT("RestoreScalesBracket", "Restore bone scales"), bShouldTransact);
+			for (int32 BoneIndex = 0; BoneIndex < RefSkeleton.GetNum(); ++BoneIndex)
+			{
+				const FName BoneName = RefSkeleton.GetBoneName(BoneIndex);
+				const int32 ParentIndex = RefSkeleton.GetParentIndex(BoneIndex);
+				const FVector ParentScale = ParentIndex == INDEX_NONE ? FVector::OneVector : GlobalScales[ParentIndex];
+				const FVector OwnScale = RefLocals[BoneIndex].GetScale3D();
+				if (!Model->IsValidBoneTrackName(BoneName) ||
+					(ParentScale.Equals(FVector::OneVector, 1e-6) && OwnScale.Equals(FVector::OneVector, 1e-6)))
+				{
+					continue;
+				}
+
+				TArray<FTransform> BoneKeys;
+				Model->GetBoneTrackTransforms(BoneName, BoneKeys);
+				if (BoneKeys.IsEmpty())
+				{
+					continue;
+				}
+
+				const FVector InverseParentScale = FTransform::GetSafeScaleReciprocal(ParentScale, UE_DOUBLE_SMALL_NUMBER);
+				TArray<FVector> Positions;
+				TArray<FQuat> Rotations;
+				TArray<FVector> Scales;
+				Positions.Reserve(BoneKeys.Num());
+				Rotations.Reserve(BoneKeys.Num());
+				Scales.Reserve(BoneKeys.Num());
+				for (const FTransform& Key : BoneKeys)
+				{
+					Positions.Add(Key.GetTranslation() * InverseParentScale);
+					Rotations.Add(Key.GetRotation());
+					Scales.Add(OwnScale);
+				}
+				DataController.SetBoneTrackKeys(BoneName, Positions, Rotations, Scales, bShouldTransact);
+			}
+			DataController.CloseBracket(bShouldTransact);
+			Sequence->MarkPackageDirty();
 		}
 	}
 
@@ -1041,6 +1254,31 @@ namespace OneClickRetarget
 				UAnimPoseExtensions::GetBoneNames(TargetPose, BoneNameArray);
 				const TSet<FName> TargetBones(BoneNameArray);
 
+				// Bone directions can all agree while the body is turned the other way with its arms crossed over to
+				// follow the source. So the way the body stands and faces is compared as well.
+				{
+					const auto LocationIn = [](const FAnimPose& Pose, const TSet<FName>& PoseBones)
+					{
+						return [&Pose, &PoseBones](const FName BoneName, FVector& OutLocation)
+						{
+							if (!PoseBones.Contains(BoneName))
+							{
+								return false;
+							}
+							OutLocation = UAnimPoseExtensions::GetBonePose(Pose, BoneName, EAnimPoseSpaces::World).GetLocation();
+							return true;
+						};
+					};
+					FQuat SourceFrame;
+					FQuat TargetFrame;
+					if (GetBodyFrame(Report.SourceIKRig, SourceMesh, LocationIn(SourcePose, SourceBones), SourceFrame) &&
+						GetBodyFrame(Report.TargetIKRig, TargetMesh, LocationIn(TargetPose, TargetBones), TargetFrame))
+					{
+						Report.BodyFacingErrorDegrees = FMath::Max(Report.BodyFacingErrorDegrees,
+							static_cast<float>(FMath::RadiansToDegrees(SourceFrame.AngularDistance(TargetFrame))));
+					}
+				}
+
 				for (FChainProbe& Probe : Probes)
 				{
 					for (const FSegmentProbe& Segment : Probe.Segments)
@@ -1128,7 +1366,12 @@ namespace OneClickRetarget
 		if (ExactSamples > 0)
 		{
 			Report.MeanErrorDegrees = static_cast<float>(ExactSum / ExactSamples);
-			Report.bWithinTolerance = Report.MaxErrorDegrees <= Options.ToleranceDegrees && Report.UnmappedTargetChains.IsEmpty();
+			Report.bWithinTolerance = Report.MaxErrorDegrees <= Options.ToleranceDegrees && Report.UnmappedTargetChains.IsEmpty() &&
+				Report.BodyFacingErrorDegrees <= MaxBodyFacingErrorDegrees;
+		}
+		if (Report.BodyFacingErrorDegrees > MaxBodyFacingErrorDegrees)
+		{
+			Warn(Report, FString::Printf(TEXT("The target's body does not stand or face like the source's (up to %.0f degrees apart), although its bones point the same way. The result will look twisted. Pick the bones by hand, or fix the way the character was imported."), Report.BodyFacingErrorDegrees));
 		}
 	}
 }
@@ -1174,6 +1417,8 @@ FString FOneClickRetargetReport::ToString(const float ToleranceDegrees) const
 		{
 			Lines.Add(TEXT("  '(ends)' chains have a different number of bones on source and target, or a single bone. Their first and last bone are checked to turn exactly as far as on the source. Bones in between are spread out by the engine and have no partner to compare with."));
 		}
+		Lines.Add(FString::Printf(TEXT("  Body stands and faces like the source: %s (up to %.1f deg apart)."),
+			BodyFacingErrorDegrees <= OneClickRetarget::MaxBodyFacingErrorDegrees ? TEXT("yes") : TEXT("NO"), BodyFacingErrorDegrees));
 		if (NumUnmeasuredChains > 0)
 		{
 			Lines.Add(FString::Printf(TEXT("  %d mapped chains could not be measured."), NumUnmeasuredChains));
@@ -1206,6 +1451,15 @@ UIKRetargeter* UOneClickRetargetLibrary::BuildRetargeter(
 		return nullptr;
 	}
 
+	// the engine's retargeter cannot write onto a skeleton whose bones carry a scale: work on a stand-in without it
+	USkeletalMesh* const RealTargetMesh = TargetMesh;
+	TargetMesh = GetUnscaledMesh(TargetMesh);
+	if (TargetMesh != RealTargetMesh)
+	{
+		Note(Report, FString::Printf(TEXT("Target '%s' has bones with a scale in its reference pose (usual after a glTF import). The retarget runs on a temporary copy, '%s', that has the scale folded into the bone offsets and looks the same; the exported animations are written for the real skeleton."),
+			*RealTargetMesh->GetName(), *TargetMesh->GetName()));
+	}
+
 	const FString SetupFolder = GetOutputFolder(Options) / TEXT("RetargetSetup");
 
 	FAutoCharacterizeResults SourceCharacterization;
@@ -1231,7 +1485,7 @@ UIKRetargeter* UOneClickRetargetLibrary::BuildRetargeter(
 		MatchChainBoneCounts(SourceIKRig, TargetIKRig, SourceMesh, TargetMesh, Report);
 	}
 
-	const FString RetargeterName = FString::Printf(TEXT("RTG_%s_to_%s"), *SourceMesh->GetName(), *TargetMesh->GetName());
+	const FString RetargeterName = FString::Printf(TEXT("RTG_%s_to_%s"), *SourceMesh->GetName(), *RealTargetMesh->GetName());
 	UIKRetargeter* Retargeter = CreateAsset<UIKRetargeter>(SetupFolder, RetargeterName, Options.bKeepRetargetAssets, Report);
 	FGCObjectScopeGuard RetargeterGuard(Retargeter);
 	if (!Retargeter)
@@ -1272,6 +1526,13 @@ UIKRetargeter* UOneClickRetargetLibrary::BuildRetargeter(
 		const FName TargetPoseName = Controller->GetCurrentRetargetPoseName(ERetargetSourceOrTarget::Target);
 		Controller->ResetRetargetPose(TargetPoseName, TArray<FName>(), ERetargetSourceOrTarget::Target);
 
+		// first of all both have to stand and face the same way
+		const double BodyTurnDegrees = AlignBodyFrames(Controller, SourceMesh, TargetMesh, SourceIKRig, TargetIKRig);
+		if (BodyTurnDegrees > 0.0)
+		{
+			Note(Report, FString::Printf(TEXT("In its reference pose the target stands or faces another way than the source (%.0f degrees apart: facing backwards, or lying along another axis after an import). Its pelvis was turned in the starting pose, so the result stands and faces like the source animation."), BodyTurnDegrees));
+		}
+
 		// both characters start from the same T-pose, whatever pose they were modelled in
 		if (Options.bUseTPose)
 		{
@@ -1287,7 +1548,8 @@ UIKRetargeter* UOneClickRetargetLibrary::BuildRetargeter(
 			Note(Report, TEXT("The source keeps its reference pose. The target was turned into the same pose as its starting point."));
 		}
 
-		Controller->AutoAlignAllBones(ERetargetSourceOrTarget::Target);
+		// not AutoAlignAllBones: that one starts by resetting the whole pose, which would undo the body turn above
+		Controller->AutoAlignBones(TArray<FName>(), ERetargetAutoAlignMethod::ChainToChain, ERetargetSourceOrTarget::Target);
 
 		// templates list bones that must keep their own pose (feet stay flat on the ground)
 		const TArray<FName>& BonesToExclude = TargetCharacterization.AutoRetargetDefinition.BonesToExcludeFromAutoPose;
@@ -1386,6 +1648,83 @@ UIKRetargeter* UOneClickRetargetLibrary::BuildRetargeter(
 
 	Retargeter->MarkPackageDirty();
 	return Retargeter;
+}
+
+USkeletalMesh* UOneClickRetargetLibrary::GetUnscaledMesh(USkeletalMesh* Mesh)
+{
+	using namespace OneClickRetarget;
+
+	if (!Mesh || !HasScaledBones(Mesh->GetRefSkeleton()))
+	{
+		return Mesh;
+	}
+
+	FAssetCompilingManager::Get().FinishCompilationForObjects({ Mesh });
+	const TArray<FTransform> RealRefPose = Mesh->GetRefSkeleton().GetRefBonePose();
+
+	// forget stand-ins of meshes that are gone, or that were reimported with other bones since
+	for (auto It = GUnscaledMeshes.CreateIterator(); It; ++It)
+	{
+		USkeletalMesh* Existing = It.Value().Unscaled.Get();
+		bool bKeep = It.Key().IsValid() && Existing;
+		if (bKeep && It.Key().Get() == Mesh)
+		{
+			bKeep = It.Value().RealRefPose.Num() == RealRefPose.Num();
+			for (int32 BoneIndex = 0; bKeep && BoneIndex < RealRefPose.Num(); ++BoneIndex)
+			{
+				bKeep = It.Value().RealRefPose[BoneIndex].Equals(RealRefPose[BoneIndex]);
+			}
+		}
+		if (!bKeep)
+		{
+			if (Existing)
+			{
+				Existing->RemoveFromRoot();
+			}
+			It.RemoveCurrent();
+		}
+	}
+	if (const FUnscaledMeshEntry* Entry = GUnscaledMeshes.Find(Mesh))
+	{
+		return Entry->Unscaled.Get();
+	}
+
+	const FName Name = MakeUniqueObjectName(GetTransientPackage(), USkeletalMesh::StaticClass(), FName(*(Mesh->GetName() + TEXT("_Unscaled"))));
+	USkeletalMesh* Unscaled = DuplicateObject<USkeletalMesh>(Mesh, GetTransientPackage(), Name);
+	if (!Unscaled)
+	{
+		return Mesh;
+	}
+	// It lives in the transient package, so it is never saved. It is not flagged RF_Transient on top of that:
+	// the engine's batch retarget refuses to work with a mesh that carries the flag.
+	Unscaled->ClearFlags(RF_Public | RF_Standalone | RF_Transient);
+	Unscaled->AddToRoot();
+
+	{
+		// Every bone keeps its place and its rotation. The scale of the bones above it goes into its offset instead,
+		// so the skin is deformed exactly as before (as long as the scales are uniform, which they are after imports).
+		FScopedSkeletalMeshPostEditChange PostEditChange(Unscaled);
+		TArray<FVector> GlobalScales;
+		ComputeRefGlobalScales(Mesh->GetRefSkeleton(), GlobalScales);
+		{
+			FReferenceSkeletonModifier Modifier(Unscaled->GetRefSkeleton(), Unscaled->GetSkeleton());
+			for (int32 BoneIndex = 0; BoneIndex < RealRefPose.Num(); ++BoneIndex)
+			{
+				const int32 ParentIndex = Mesh->GetRefSkeleton().GetParentIndex(BoneIndex);
+				FTransform Local = RealRefPose[BoneIndex];
+				Local.SetTranslation(Local.GetTranslation() * (ParentIndex == INDEX_NONE ? FVector::OneVector : GlobalScales[ParentIndex]));
+				Local.SetScale3D(FVector::OneVector);
+				Modifier.UpdateRefPoseTransform(BoneIndex, Local);
+			}
+		}
+		Unscaled->CalculateInvRefMatrices();
+	}
+	FAssetCompilingManager::Get().FinishCompilationForObjects({ Unscaled });
+
+	FUnscaledMeshEntry& Entry = GUnscaledMeshes.Add(Mesh);
+	Entry.Unscaled = Unscaled;
+	Entry.RealRefPose = RealRefPose;
+	return Unscaled;
 }
 
 FOneClickRetargetManualBones UOneClickRetargetLibrary::SuggestManualBones(USkeletalMesh* Mesh)
@@ -1512,8 +1851,11 @@ bool UOneClickRetargetLibrary::RetargetAnimations(
 		return false;
 	}
 
+	// BuildRetargeter made its rigs for this same stand-in when the target's bones carry a scale
+	USkeletalMesh* const WorkTargetMesh = GetUnscaledMesh(TargetMesh);
+
 	Context.SourceMesh = SourceMesh;
-	Context.TargetMesh = TargetMesh;
+	Context.TargetMesh = WorkTargetMesh;
 	Context.IKRetargetAsset = Retargeter;
 	Context.NameRule.Prefix = Options.Prefix;
 	Context.NameRule.Suffix = Options.Suffix;
@@ -1522,6 +1864,14 @@ bool UOneClickRetargetLibrary::RetargetAnimations(
 	Context.bOverwriteExistingFiles = Options.bOverwriteExisting;
 	Context.bIncludeReferencedAssets = Options.bIncludeReferencedAssets;
 	Context.bExportOnlyAnimatedBones = !Options.bKeyAllBones;
+
+	// The engine's animation data code reports through the script exception channel, for example when a result gets
+	// a track for a bone it already has one for. A Python caller would get those as an exception in place of the
+	// report, although the retarget ran to its end. They go to the log instead; the report says how the result is.
+	const FScopedScriptExceptionHandler EngineMessages([](const ELogVerbosity::Type Verbosity, const TCHAR* Message, const TCHAR* /*StackMessage*/)
+	{
+		UE_LOG(LogOneClickRetarget, Log, TEXT("Engine message during retarget: %s"), Message);
+	});
 
 	const double StartTime = FPlatformTime::Seconds();
 	{
@@ -1568,6 +1918,23 @@ bool UOneClickRetargetLibrary::RetargetAnimations(
 	}
 	Note(Report, FString::Printf(TEXT("Exported %d animations to '%s' in %.1f s."), Report.RetargetedAssets.Num(), *OutputFolder, FPlatformTime::Seconds() - StartTime));
 
+	if (WorkTargetMesh != TargetMesh)
+	{
+		// from here on everything is the real mesh again: the keys, the preview mesh of the results and the kept rigs
+		RestoreBoneScales(TargetMesh, SequencePairs);
+		for (const FAssetData& Result : Report.RetargetedAssets)
+		{
+			if (UAnimationAsset* ResultAsset = Cast<UAnimationAsset>(Result.GetAsset()))
+			{
+				ResultAsset->SetPreviewMesh(TargetMesh);
+				if (UAnimSequence* ResultSequence = Cast<UAnimSequence>(ResultAsset))
+				{
+					ResultSequence->SetRetargetSourceAsset(TargetMesh);
+				}
+			}
+		}
+	}
+
 	// with IK on, the user chose hand and foot positions over bone directions: do not undo that
 	if (Options.bExactBoneAlignment && Options.bMatchBoneDirectionsPerFrame && !Options.bEnableIK)
 	{
@@ -1577,6 +1944,20 @@ bool UOneClickRetargetLibrary::RetargetAnimations(
 	if (Options.bVerify)
 	{
 		VerifyAnimations(SourceMesh, TargetMesh, SequencePairs, Options, Report);
+	}
+
+	if (WorkTargetMesh != TargetMesh && Options.bKeepRetargetAssets)
+	{
+		// the stand-in is never saved: the kept assets have to name the real mesh
+		if (const UIKRigController* RigController = UIKRigController::GetController(Report.TargetIKRig))
+		{
+			RigController->SetSkeletalMesh(TargetMesh);
+		}
+		if (const UIKRetargeterController* RetargeterController = UIKRetargeterController::GetController(Retargeter))
+		{
+			RetargeterController->SetPreviewMesh(ERetargetSourceOrTarget::Target, TargetMesh);
+		}
+		Note(Report, TEXT("The kept IK Rig and IK Retargeter point at the real target mesh. Opened by hand they will not preview correctly, because the engine's retargeter does not support scaled bones."));
 	}
 
 	if (Options.bSaveAssets)

@@ -24,6 +24,8 @@ namespace OneClickRetarget
 			TArray<double> WidestX;
 			/** Which side that furthest point is on: +1 or -1. */
 			TArray<int32> WidestSide;
+			/** Length of the longest run of bones below a bone, measured along the bones (0 for a leaf). */
+			TArray<double> LengthBelow;
 			double CentreX = 0.0;
 			double Height = 0.0;
 
@@ -39,6 +41,7 @@ namespace OneClickRetarget
 				HighestZ.SetNum(NumBones);
 				WidestX.Init(0.0, NumBones);
 				WidestSide.Init(1, NumBones);
+				LengthBelow.Init(0.0, NumBones);
 
 				FBox Box(ForceInit);
 				for (int32 BoneIndex = 0; BoneIndex < NumBones; ++BoneIndex)
@@ -61,6 +64,7 @@ namespace OneClickRetarget
 				{
 					const FVector Location = Globals[BoneIndex].GetLocation();
 					Depth[BoneIndex] = 0;
+					LengthBelow[BoneIndex] = 0.0;
 					LowestZ[BoneIndex] = Location.Z;
 					HighestZ[BoneIndex] = Location.Z;
 					WidestX[BoneIndex] = FMath::Abs(Location.X - CentreX);
@@ -72,6 +76,7 @@ namespace OneClickRetarget
 							WidestSide[BoneIndex] = WidestSide[ChildIndex];
 						}
 						Depth[BoneIndex] = FMath::Max(Depth[BoneIndex], Depth[ChildIndex] + 1);
+						LengthBelow[BoneIndex] = FMath::Max(LengthBelow[BoneIndex], Reach(ChildIndex));
 						LowestZ[BoneIndex] = FMath::Min(LowestZ[BoneIndex], LowestZ[ChildIndex]);
 						HighestZ[BoneIndex] = FMath::Max(HighestZ[BoneIndex], HighestZ[ChildIndex]);
 						WidestX[BoneIndex] = FMath::Max(WidestX[BoneIndex], WidestX[ChildIndex]);
@@ -80,6 +85,13 @@ namespace OneClickRetarget
 			}
 
 			FName Name(const int32 BoneIndex) const { return RefSkeleton.GetBoneName(BoneIndex); }
+			/** How far the skeleton goes on from the parent of a bone when it continues through that bone. */
+			double Reach(const int32 BoneIndex) const
+			{
+				const int32 ParentIndex = RefSkeleton.GetParentIndex(BoneIndex);
+				const double Length = ParentIndex == INDEX_NONE ? 0.0 : FVector::Dist(Globals[BoneIndex].GetLocation(), Globals[ParentIndex].GetLocation());
+				return Length + LengthBelow[BoneIndex];
+			}
 			double X(const int32 BoneIndex) const { return Globals[BoneIndex].GetLocation().X; }
 			double Z(const int32 BoneIndex) const { return Globals[BoneIndex].GetLocation().Z; }
 		};
@@ -376,11 +388,17 @@ namespace OneClickRetarget
 		}
 
 		// Arms: down the longest path until the hand, the bone the fingers spread out from (or the last bone).
+		// Sleeves, armour and twist helpers also spread out from the shoulder or the upper arm. The hand is told apart
+		// by what is left below it: fingers are a small part of the arm, the rest of the arm is not.
 		for (const int32 ArmStart : ArmStarts)
 		{
+			const double ArmLength = Hierarchy.LengthBelow[ArmStart];
 			const TArray<int32> Path = FollowPath(Hierarchy, ArmStart,
-				[&Hierarchy](const int32 A, const int32 B) { return Hierarchy.Depth[A] > Hierarchy.Depth[B]; },
-				[&Hierarchy](const int32 BoneIndex) { return CountBranches(Hierarchy, BoneIndex, 1) >= 3; });
+				[&Hierarchy](const int32 A, const int32 B) { return Hierarchy.Reach(A) > Hierarchy.Reach(B); },
+				[&Hierarchy, ArmLength](const int32 BoneIndex)
+				{
+					return CountBranches(Hierarchy, BoneIndex, 1) >= 3 && Hierarchy.LengthBelow[BoneIndex] <= ArmLength * 0.4;
+				});
 			if (Path.Num() < 3)
 			{
 				OutWhyNot = FString::Printf(TEXT("the arm starting at '%s' has fewer than 3 bones"), *Hierarchy.Name(ArmStart).ToString());

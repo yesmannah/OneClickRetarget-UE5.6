@@ -253,6 +253,13 @@ struct ONECLICKRETARGET_API FOneClickRetargetReport
 	UPROPERTY(BlueprintReadOnly, Category = "Retarget")
 	float MaxErrorDegrees = 0.f;
 
+	/**
+	 * Largest angle between the way the source's body and the target's body stand and face (from hips and chest),
+	 * over all verified poses. A few degrees are normal between different skeletons; a body turned around is far more.
+	 */
+	UPROPERTY(BlueprintReadOnly, Category = "Retarget")
+	float BodyFacingErrorDegrees = 0.f;
+
 	/** Human readable notes, warnings and errors in the order they happened. */
 	UPROPERTY(BlueprintReadOnly, Category = "Retarget")
 	TArray<FString> Messages;
